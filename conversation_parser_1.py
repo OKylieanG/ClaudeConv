@@ -4,7 +4,7 @@ Conversation Parser & Exporter
 -------------------------------
 Parses a Claude conversations.json export file, displays all conversations
 in a scrollable checklist, and exports selected conversations as clean
-text/HTML documents (excluding all "thinking" content from Claude).
+text/HTML documents (with optional inclusion of "thinking" content from Claude).
 
 Usage:
     python conversation_parser.py
@@ -115,8 +115,9 @@ class ConversationParser:
         else:
             role = sender
 
-        # Extract text content, skipping "thinking" blocks
+        # Extract text content, separately collecting "thinking" blocks
         text_parts = []
+        thinking_parts = []
 
         # Method 1: "content" array (Claude's format)
         content = msg.get("content", [])
@@ -124,8 +125,10 @@ class ConversationParser:
             for block in content:
                 if isinstance(block, dict):
                     block_type = block.get("type", "text")
-                    # Skip thinking, tool_use internals, etc.
                     if block_type in ("thinking", "tool_thinking"):
+                        thinking_val = block.get("thinking", block.get("text", ""))
+                        if thinking_val and thinking_val.strip():
+                            thinking_parts.append(thinking_val)
                         continue
                     if block_type == "text":
                         text_val = block.get("text", "")
@@ -175,6 +178,7 @@ class ConversationParser:
         return {
             "role": role,
             "text": combined_text,
+            "thinking": "\n\n".join(thinking_parts),
             "timestamp": self._format_date(timestamp),
         }
 
@@ -194,7 +198,7 @@ class ExportEngine:
     """Exports selected conversations to formatted documents."""
 
     @staticmethod
-    def export_to_html(conversation, output_dir):
+    def export_to_html(conversation, output_dir, include_thinking=False):
         """Export a single conversation to a styled HTML file."""
         safe_name = "".join(
             c if c.isalnum() or c in " -_" else "_" for c in conversation["name"]
@@ -307,6 +311,33 @@ class ExportEngine:
         .header {{ break-after: avoid; }}
         .message {{ break-inside: avoid; }}
     }}
+    .thinking-block {{
+        margin-top: 0.75rem;
+        border: 1px solid #e0d7f5;
+        border-radius: 8px;
+        overflow: hidden;
+    }}
+    .thinking-block summary {{
+        background: #f3eeff;
+        color: #7c3aed;
+        font-size: 0.75rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        padding: 0.4rem 0.75rem;
+        cursor: pointer;
+        user-select: none;
+    }}
+    .thinking-block summary:hover {{ background: #ede9fe; }}
+    .thinking-block .thinking-body {{
+        background: #faf8ff;
+        padding: 0.75rem 1rem;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+        font-size: 0.88rem;
+        color: #4c1d95;
+        line-height: 1.6;
+    }}
     /* MathJax overrides */
     .MathJax {{ font-size: 1.05em !important; }}
     mjx-container[display="true"] {{
@@ -362,11 +393,16 @@ MathJax = {{
 
             ts_html = f'<span class="timestamp">{timestamp}</span>' if timestamp else ""
 
+            thinking_html = ""
+            if include_thinking and msg.get("thinking"):
+                thinking_text = html.escape(msg["thinking"])
+                thinking_html = f'    <details class="thinking-block">\n        <summary>Thinking</summary>\n        <div class="thinking-body">{thinking_text}</div>\n    </details>\n'
+
             html_content += f"""    <div class="message {role_class}">
         {ts_html}
         <div class="role">{role_label}</div>
         <div class="body">{body}</div>
-    </div>
+{thinking_html}    </div>
 """
 
         html_content += """</div>
@@ -379,7 +415,7 @@ MathJax = {{
         return filepath
 
     @staticmethod
-    def export_to_text(conversation, output_dir):
+    def export_to_text(conversation, output_dir, include_thinking=False):
         """Export a single conversation to a plain text file."""
         safe_name = "".join(
             c if c.isalnum() or c in " -_" else "_" for c in conversation["name"]
@@ -407,6 +443,12 @@ MathJax = {{
             lines.append(f"--- {role_label}{ts} ---")
             lines.append("")
             lines.append(msg["text"])
+            if include_thinking and msg.get("thinking"):
+                lines.append("")
+                lines.append("  [THINKING]")
+                lines.append("")
+                for line in msg["thinking"].splitlines():
+                    lines.append(f"  {line}")
             lines.append("")
             lines.append("")
 
@@ -590,6 +632,16 @@ class App(tk.Tk):
         )
         fmt_txt.pack(side="left", padx=4)
 
+        self.include_thinking_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            action_bar,
+            text="Include thinking",
+            variable=self.include_thinking_var,
+            font=("Segoe UI", 9),
+            bg="#ffffff",
+            activebackground="#ffffff",
+        ).pack(side="left", padx=(12, 0))
+
         # GO button
         self.btn_go = tk.Button(
             action_bar,
@@ -733,6 +785,7 @@ class App(tk.Tk):
             return
 
         fmt = self.format_var.get()
+        include_thinking = self.include_thinking_var.get()
         exported = []
         errors = []
 
@@ -740,9 +793,9 @@ class App(tk.Tk):
             conv = self.parser.conversations[idx]
             try:
                 if fmt == "html":
-                    path = ExportEngine.export_to_html(conv, output_dir)
+                    path = ExportEngine.export_to_html(conv, output_dir, include_thinking)
                 else:
-                    path = ExportEngine.export_to_text(conv, output_dir)
+                    path = ExportEngine.export_to_text(conv, output_dir, include_thinking)
                 exported.append(path)
             except Exception as e:
                 errors.append(f"{conv['name'][:40]}: {e}")
